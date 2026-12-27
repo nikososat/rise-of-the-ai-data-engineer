@@ -7,7 +7,7 @@ from datetime import date
 from flask import Flask, jsonify, render_template, request
 from werkzeug.exceptions import HTTPException
 
-from planner import agent, db, open_meteo, replan, trips, wikimedia
+from planner import agent, db, embed, open_meteo, replan, trips, wikimedia
 from planner.rules import dry_record, track_record
 
 logging.basicConfig(level=logging.INFO)
@@ -30,7 +30,7 @@ def on_error(err):
         return jsonify(error="Please sign in."), 401
     if isinstance(err, (trips.TripError, replan.StaleProposal)):
         return jsonify(error=str(err)), 400
-    if isinstance(err, (open_meteo.WeatherError, wikimedia.PlacesError)):
+    if isinstance(err, (open_meteo.WeatherError, wikimedia.PlacesError, embed.EmbeddingError)):
         return jsonify(error=str(err)), 503
     if isinstance(err, HTTPException):
         return jsonify(error=err.description), err.code
@@ -115,7 +115,7 @@ def check(trip_id):
     trip = _load_trip(trip_id)
     try:
         trips.ensure_places(trips.destination(trip))
-    except wikimedia.PlacesError as err:
+    except (wikimedia.PlacesError, embed.EmbeddingError) as err:
         log.warning("Places are still missing: %s", err)   # the forecast check does not need them
     result = trips.refresh_and_check(trip)
     return jsonify(proposals=len(result["proposals"]), unknown_dates=_json(result["unknown_dates"]))

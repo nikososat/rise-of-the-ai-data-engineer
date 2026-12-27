@@ -163,3 +163,47 @@ def test_partial_wikipedia_answers_are_kept(monkeypatch):
     assert [p["description"] for p in wikimedia.nearby_activities(1, 2)] == ["museum"]
     with pytest.raises(wikimedia.PlacesError):
         wikimedia.nearby_activities(1, 2)
+
+
+def test_real_client_calls_databricks_model_serving(client, trip_id, monkeypatch):
+    """Uses the installed openai and databricks-sdk packages against a local stand-in server."""
+    import threading
+    from http.server import BaseHTTPRequestHandler, HTTPServer
+    seen = {}
+
+    class Handler(BaseHTTPRequestHandler):
+        def do_POST(self):
+            seen.update(path=self.path, auth=self.headers["Authorization"],
+                        body=json.loads(self.rfile.read(int(self.headers["Content-Length"]))))
+            reply = json.dumps({"id": "1", "object": "chat.completion", "created": 1, "model": "m", "choices": [
+                {"index": 0, "finish_reason": "stop", "message": {"role": "assistant", "content": [
+                    {"type": "reasoning", "summary": []}, {"type": "text", "text": "Hello."}]}}]}).encode()
+            self.send_response(200)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(reply)))
+            self.end_headers()
+            self.wfile.write(reply)
+
+        def log_message(self, *args):
+            pass
+
+    server = HTTPServer(("127.0.0.1", 0), Handler)
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    monkeypatch.setenv("DATABRICKS_HOST", f"http://127.0.0.1:{server.server_port}")
+    monkeypatch.setenv("DATABRICKS_TOKEN", "test-token")
+    try:
+        r = client.post(f"/api/trips/{trip_id}/chat", headers=ME, json={"message": "hi"})
+    finally:
+        server.shutdown()
+    assert r.json == {"reply": "Hello.", "tools": []}
+    assert seen["path"] == "/serving-endpoints/chat/completions" and seen["auth"] == "Bearer test-token"
+    assert len(seen["body"]["tools"]) == 9
+
+
+def test_trip_survives_a_failed_model_download(client, monkeypatch):
+    def fail(texts):
+        raise embed.EmbeddingError("No model.")
+    monkeypatch.setattr(embed, "encode", fail)
+    r = client.post("/api/trips", headers=ME, json={"place": "Athens", "start": "2027-03-01", "end": "2027-03-02"})
+    assert r.status_code == 201 and "No model." in r.json["warnings"][0]
+    assert tool(r.json["id"], "search_places", query="x", setting="any") == {"ok": False, "error": "No model."}

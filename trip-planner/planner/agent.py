@@ -95,7 +95,7 @@ def call_tool(name, arguments, trip):
     """Run a tool and return JSON text. Expected failures become data for the model."""
     try:
         result = {"ok": True, "result": _run_tool(name, json.loads(arguments or "{}"), trip)}
-    except (trips.TripError, open_meteo.WeatherError) as err:
+    except (trips.TripError, open_meteo.WeatherError, embed.EmbeddingError) as err:
         result = {"ok": False, "error": str(err)}
     except (KeyError, TypeError, ValueError) as err:
         result = {"ok": False, "error": f"Bad arguments for {name}: {err}"}
@@ -110,11 +110,18 @@ def _text(content):
     return content or ""
 
 
+def _client():
+    """An OpenAI client for Databricks model serving. Made per message, so the token is fresh."""
+    from databricks.sdk import WorkspaceClient
+    from openai import OpenAI
+    config = WorkspaceClient().config
+    token = config.authenticate()["Authorization"].removeprefix("Bearer ")
+    return OpenAI(base_url=f"{config.host.rstrip('/')}/serving-endpoints", api_key=token)
+
+
 def answer(trip, history, message, client=None):
     """Answer one message. Returns {"reply": text, "tools": [names used]}."""
-    if client is None:
-        from databricks_openai import DatabricksOpenAI
-        client = DatabricksOpenAI()
+    client = client or _client()
     messages = [{"role": "system", "content": SYSTEM_PROMPT.format(
         today=open_meteo.local_today(trips.destination(trip)), place=trip["place"],
         start=trip["start_date"], end=trip["end_date"], interests=trip["notes"] or "not given")}]

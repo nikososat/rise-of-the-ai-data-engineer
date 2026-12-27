@@ -34,7 +34,7 @@ def create_trip(email, place, start, end, interests=""):
     warnings = []
     try:
         ensure_places(dest)
-    except wikimedia.PlacesError as err:
+    except (wikimedia.PlacesError, embed.EmbeddingError) as err:
         warnings.append(f"No places loaded yet. Check the forecast to try again. {err}")
     try:
         refresh_forecast(dest)
