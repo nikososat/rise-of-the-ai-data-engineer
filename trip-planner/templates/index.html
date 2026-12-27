@@ -1,0 +1,178 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Self-checking trip planner</title>
+<style>
+:root { --ink:#1d2a2c; --soft:#5b6b6d; --line:#d9e0de; --paper:#f6f8f6; --card:#fff; --sea:#0b6e75; --warn:#9a4a08; --warnbg:#fdf1e3; }
+* { box-sizing:border-box }
+body { margin:0; font:16px/1.5 system-ui,sans-serif; color:var(--ink); background:var(--paper) }
+header, main { max-width:1120px; margin:auto; padding:20px }
+header { display:flex; flex-wrap:wrap; gap:12px; align-items:center; justify-content:space-between; padding-bottom:0 }
+h1 { font-size:1.35rem; margin:0 } h2 { font-size:1.05rem; margin:0 0 10px }
+main { display:grid; grid-template-columns:minmax(0,1.6fr) minmax(0,1fr); gap:20px; align-items:start }
+section { background:var(--card); border:1px solid var(--line); border-radius:10px; padding:16px; margin-bottom:20px }
+label { display:block; font-size:.88rem; color:var(--soft) }
+input, select, button { font:inherit; padding:8px 10px; border:1px solid var(--line); border-radius:7px; background:#fff; color:inherit }
+input { width:100% }
+a { color:var(--sea) } button { cursor:pointer } button.main { background:var(--sea); border-color:var(--sea); color:#fff }
+button:disabled { opacity:.55; cursor:wait } :focus-visible { outline:2px solid var(--sea); outline-offset:2px }
+.row { display:flex; flex-wrap:wrap; gap:10px; align-items:end } .row > label { flex:1 1 150px }
+.day { display:grid; grid-template-columns:120px 1fr; gap:14px; padding:12px 0; border-top:1px solid var(--line) }
+.day:first-of-type { border-top:0 } .soft { color:var(--soft); font-size:.9rem }
+.bad { color:var(--warn); font-weight:600 } ul { margin:0; padding-left:18px }
+.proposal { background:var(--warnbg); border-color:#ecc99f }
+#chat { max-height:340px; overflow:auto; margin-bottom:10px } #chat p { margin:0 0 10px; white-space:pre-wrap }
+#chat .you { color:var(--sea) } table { width:100%; border-collapse:collapse; font-size:.92rem }
+th, td { text-align:left; padding:6px 8px 6px 0; border-top:1px solid var(--line) } th { color:var(--soft); font-weight:500; border:0 }
+#note { max-width:1120px; margin:12px auto 0; padding:0 20px; color:var(--warn); min-height:1.5em }
+@media (max-width:800px) { main { grid-template-columns:minmax(0,1fr) } .day { grid-template-columns:1fr; gap:2px } }
+</style>
+</head>
+<body>
+<header>
+  <h1>Self-checking trip planner</h1>
+  <div class="row"><select id="trips" aria-label="Your trips"></select><button id="new">New trip</button></div>
+</header>
+<div id="note" role="status"></div>
+<main>
+  <div>
+    <section id="create" hidden>
+      <h2>Plan a trip</h2>
+      <form id="form">
+        <div class="row">
+          <label>Destination <input name="place" required placeholder="Athens"></label>
+          <label>First day <input name="start" type="date" required></label>
+          <label>Last day <input name="end" type="date" required></label>
+        </div>
+        <label style="margin:10px 0">What do you enjoy? <input name="interests" placeholder="Ancient history, views, quiet museums"></label>
+        <button class="main">Create trip</button>
+      </form>
+    </section>
+    <div id="proposals"></div>
+    <section class="trip" hidden>
+      <div class="row" style="justify-content:space-between"><h2 id="title"></h2><button id="check">Check the forecast</button></div>
+      <div id="days"></div>
+    </section>
+    <section class="trip" hidden>
+      <h2>How good are the forecasts here?</h2>
+      <div id="scores"></div>
+    </section>
+  </div>
+  <div>
+    <section class="trip" hidden>
+      <h2>Ask the agent</h2>
+      <div id="chat" aria-live="polite"></div>
+      <form id="ask" class="row"><label style="flex:1">Message <input name="message" required autocomplete="off" placeholder="Plan my days around the weather"></label><button class="main">Send</button></form>
+    </section>
+    <section class="trip" hidden><h2>Packing list</h2><div id="packing"></div></section>
+    <section class="trip" hidden><h2>Was my advice right?</h2><div id="checks"></div></section>
+  </div>
+</main>
+<script>
+const $ = id => document.getElementById(id);
+const PROBLEMS = { rain:"Rain", wind:"Strong wind", heat:"Extreme heat", cold:"Freezing", air:"Poor air quality" };
+let tripId = null, history = [];
+
+// Text always goes in as textContent, so names and replies can never run as HTML.
+function el(tag, props = {}, ...children) {
+  const node = Object.assign(document.createElement(tag), props);
+  node.append(...children);
+  return node;
+}
+const note = text => { $("note").textContent = text || ""; };
+const pretty = iso => new Date(iso + "T12:00").toLocaleDateString("en-GB", { weekday:"short", day:"numeric", month:"short" });
+
+async function api(path, body) {
+  const options = body ? { method:"POST", headers:{ "Content-Type":"application/json" }, body:JSON.stringify(body) } : {};
+  const response = await fetch(path, options);
+  const data = await response.json().catch(() => ({ error:"The app did not answer properly." }));
+  if (!response.ok) throw new Error(data.error);
+  return data;
+}
+async function busy(button, work) {
+  button.disabled = true; note("");
+  try { await work(); } catch (err) { note(err.message); } finally { button.disabled = false; }
+}
+
+function weather(day) {
+  if (!day.known) return [el("div", { className:"soft", textContent:"No forecast yet" })];
+  const facts = `${Math.round(day.temp_min_c)} to ${Math.round(day.temp_max_c)}°C, ${day.precipitation_mm} mm rain`;
+  return [el("div", { className:"soft", textContent:facts }),
+          ...(day.problem ? [el("div", { className:"bad", textContent:`${PROBLEMS[day.problem]}: stay indoors` })] : [])];
+}
+function render(data) {
+  document.querySelectorAll(".trip").forEach(s => s.hidden = false);
+  $("create").hidden = true;
+  $("title").textContent = `${data.trip.place}, ${pretty(data.trip.start_date)} to ${pretty(data.trip.end_date)}`;
+  $("days").replaceChildren(...data.days.map(day => {
+    const items = data.plan.filter(i => i.item_date === day.date);
+    const list = items.length
+      ? el("ul", {}, ...items.map(i => el("li", {},
+          i.source_url ? el("a", { href:i.source_url, target:"_blank", rel:"noopener", textContent:i.name }) : i.name,
+          el("span", { className:"soft", textContent:` (${i.setting})` }))))
+      : el("div", { className:"soft", textContent:"Nothing planned" });
+    return el("div", { className:"day" }, el("div", {}, el("strong", { textContent:pretty(day.date) }), ...weather(day)), list);
+  }));
+  $("proposals").replaceChildren(...data.proposals.map(p => {
+    const answer = approve => event => busy(event.target, async () => {
+      await api(`/api/trips/${tripId}/proposals/${p.id}`, { approve }); await load(tripId);
+    });
+    const swap = p.action === "swap";
+    return el("section", { className:"proposal" },
+      el("h2", { textContent:swap ? "Suggested swap" : "Worth watching" }), el("p", { textContent:p.reason }),
+      el("div", { className:"row" },
+        el("button", { className:"main", textContent:swap ? "Approve the swap" : "Got it", onclick:answer(true) }),
+        ...(swap ? [el("button", { textContent:"Keep my plan", onclick:answer(false) })] : [])));
+  }));
+  $("scores").replaceChildren(data.scores.length
+    ? el("table", {}, el("tr", {}, ...["Days ahead", "Said rain, it rained", "Said dry, it rained", "Temperature off by"].map(t => el("th", { textContent:t }))),
+        ...data.scores.map(s => el("tr", {}, ...[s.lead_days, `${s.rain_hits} of ${s.rain_hits + s.rain_false_alarms}`,
+          `${s.rain_misses} of ${s.rain_misses + s.dry_hits}`, `${s.temp_max_mae_c.toFixed(1)}°C`].map(t => el("td", { textContent:t })))))
+    : el("div", { className:"soft", textContent:"No track record yet. It appears after the scoring job has run." }));
+  if (data.scores.length) $("scores").append(el("p", { className:"soft",
+    textContent:`Counted over ${data.scores[0].days_scored} days, ${pretty(data.scores[0].first_date)} ${data.scores[0].first_date.slice(0,4)} to ${pretty(data.scores[0].last_date)} ${data.scores[0].last_date.slice(0,4)}. A rain day has at least 1 mm.` }));
+  $("packing").replaceChildren(data.packing.length
+    ? el("ul", {}, ...data.packing.map(p => el("li", {}, p.name, el("div", { className:"soft", textContent:p.reason }))))
+    : el("div", { className:"soft", textContent:"Ask the agent to build your packing list." }));
+  $("checks").replaceChildren(data.advice_checks.length
+    ? el("ul", {}, ...data.advice_checks.map(c => el("li", { textContent:
+        `${pretty(c.from_date)}: I warned about rain, and ${c.rain_on_from_date_mm.toFixed(1)} mm fell. ${c.rain_call_was_right ? "I was right." : "I was wrong."}` })))
+    : el("div", { className:"soft", textContent:"Answers appear about six days after each day I warned you about." }));
+}
+async function load(id) { tripId = id; render(await api(`/api/trips/${id}`)); }
+async function start(selected) {
+  const all = await api("/api/trips");
+  $("trips").replaceChildren(...all.map(t => el("option", { value:t.id, textContent:`${t.place}, ${pretty(t.start_date)}` })));
+  $("trips").hidden = !all.length;
+  if (!all.length) { $("create").hidden = false; return; }
+  $("trips").value = selected || all[0].id;
+  await load(Number($("trips").value));
+}
+function say(who, text) {
+  $("chat").append(el("p", { className:who, textContent:(who === "you" ? "You: " : "") + text }));
+  $("chat").scrollTop = $("chat").scrollHeight;
+}
+$("trips").onchange = event => { history = []; $("chat").replaceChildren(); load(Number(event.target.value)).catch(err => note(err.message)); };
+$("new").onclick = () => { $("create").hidden = !$("create").hidden; };
+$("form").onsubmit = event => { event.preventDefault(); busy(event.submitter, async () => {
+  const made = await api("/api/trips", Object.fromEntries(new FormData(event.target)));
+  history = []; $("chat").replaceChildren(); event.target.reset(); await start(made.id); note(made.warnings.join(" "));
+}); };
+$("check").onclick = event => busy(event.target, async () => {
+  const result = await api(`/api/trips/${tripId}/check`, {}); await load(tripId);
+  note(result.unknown_dates.length ? `No forecast yet for ${result.unknown_dates.map(pretty).join(", ")}.`
+     : result.proposals ? "" : "Your plan still fits the newest forecast.");
+});
+$("ask").onsubmit = event => { event.preventDefault(); const box = event.target.message, message = box.value;
+  busy(event.submitter, async () => {
+    say("you", message); box.value = "";
+    const result = await api(`/api/trips/${tripId}/chat`, { message, history });
+    history.push({ role:"user", content:message }, { role:"assistant", content:result.reply });
+    say("agent", result.reply); await load(tripId);
+  }); };
+start().catch(err => note(err.message));
+</script>
+</body>
+</html>
