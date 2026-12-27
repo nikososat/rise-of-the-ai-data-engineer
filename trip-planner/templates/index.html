@@ -23,7 +23,8 @@ button:disabled { opacity:.55; cursor:wait } :focus-visible { outline:2px solid 
 .day:first-of-type { border-top:0 } .soft { color:var(--soft); font-size:.9rem }
 .bad { color:var(--warn); font-weight:600 } ul { margin:0; padding-left:18px }
 .proposal { background:var(--warnbg); border-color:#ecc99f }
-#chat { max-height:340px; overflow:auto; margin-bottom:10px } #chat p { margin:0 0 10px; white-space:pre-wrap }
+#chat { max-height:340px; overflow:auto; margin-bottom:10px } #chat > * { margin:0 0 14px } #chat p, #chat ul, #chat ol, #chat table { margin:0 0 10px } #chat p { overflow-wrap:anywhere }
+#chat table { font-size:.88rem } #chat td, #chat th { vertical-align:top } #chat li { margin-bottom:4px }
 #chat .you { color:var(--sea) } table { width:100%; border-collapse:collapse; font-size:.92rem }
 th, td { text-align:left; padding:6px 8px 6px 0; border-top:1px solid var(--line) } th { color:var(--soft); font-weight:500; border:0 }
 #note { max-width:1120px; margin:12px auto 0; padding:0 20px; color:var(--warn); min-height:1.5em }
@@ -150,9 +151,50 @@ async function start(selected) {
   $("trips").value = selected || all[0].id;
   await load(Number($("trips").value));
 }
+// A small Markdown reader for the agent's replies. It only ever builds elements from the
+// list below and puts text in as text, so HTML in a reply is shown, never run.
+const INLINE = /\*\*(.+?)\*\*|`([^`]+)`|\*([^*\s][^*]*)\*|\[([^\]]+)\]\((https?:\/\/[^\s)]+)\)|(<br\s*\/?>)/g;
+function inline(text) {
+  const parts = []; let from = 0;
+  for (const m of text.matchAll(INLINE)) {
+    parts.push(text.slice(from, m.index)); from = m.index + m[0].length;
+    if (m[1]) parts.push(el("strong", {}, ...inline(m[1])));
+    else if (m[2]) parts.push(el("code", { textContent:m[2] }));
+    else if (m[3]) parts.push(el("em", {}, ...inline(m[3])));
+    else if (m[4]) parts.push(el("a", { href:m[5], target:"_blank", rel:"noopener", textContent:m[4] }));
+    else parts.push(el("br"));
+  }
+  return [...parts, text.slice(from)].filter(p => p !== "");
+}
+const cells = line => line.trim().replace(/^\||\|$/g, "").split("|").map(c => c.trim());
+function markdown(text) {
+  const kinds = [["table", /^\s*\|/], ["ul", /^\s*[-*•]\s+/], ["ol", /^\s*\d+[.)]\s+/]];
+  const blocks = [];
+  for (const line of text.split("\n")) {
+    if (!line.trim() || /^\s*([-*_])\1{2,}\s*$/.test(line)) { blocks.push({ kind:"gap" }); continue; }
+    const heading = line.match(/^\s*#{1,6}\s+(.*)/);
+    if (heading) { blocks.push({ kind:"heading", lines:[heading[1]] }); continue; }
+    const kind = (kinds.find(([, start]) => start.test(line)) || ["p"])[0], last = blocks.at(-1);
+    if (last && last.kind === kind) last.lines.push(line); else blocks.push({ kind, lines:[line] });
+  }
+  return blocks.filter(b => b.kind !== "gap").map(({ kind, lines }) => {
+    if (kind === "heading") return el("p", {}, el("strong", {}, ...inline(lines[0])));
+    if (kind === "p") return el("p", {}, ...lines.flatMap((l, i) => [...(i ? [el("br")] : []), ...inline(l)]));
+    if (kind === "table") {
+      const hasHead = lines[1] && /^[\s|:-]+$/.test(lines[1]);
+      return el("table", {}, ...lines.filter(l => !/^[\s|:-]+$/.test(l)).map((l, i) =>
+        el("tr", {}, ...cells(l).map(c => el(hasHead && i === 0 ? "th" : "td", {}, ...inline(c))))));
+    }
+    const start = kinds.find(k => k[0] === kind)[1];
+    const list = el(kind, {}, ...lines.map(l => el("li", {}, ...inline(l.replace(start, "")))));
+    if (kind === "ol") list.start = parseInt(lines[0], 10);
+    return list;
+  });
+}
 function say(who, text) {
-  $("chat").append(el("p", { className:who, textContent:(who === "you" ? "You: " : "") + text }));
-  $("chat").scrollTop = $("chat").scrollHeight;
+  const bubble = el("div", { className:who }, ...(who === "you" ? [el("p", { textContent:"You: " + text })] : markdown(text)));
+  $("chat").append(bubble);
+  $("chat").scrollTop = bubble.offsetTop - $("chat").offsetTop;   // start of the newest message
 }
 $("trips").onchange = event => { history = []; $("chat").replaceChildren(); load(Number(event.target.value)).catch(err => note(err.message)); };
 $("new").onclick = () => { $("create").hidden = !$("create").hidden; };

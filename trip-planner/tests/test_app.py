@@ -23,7 +23,7 @@ def client(monkeypatch, rain):
     monkeypatch.setattr(open_meteo, "geocode", lambda name: {
         "id": 1, "name": "Athens", "country": "Greece", "latitude": 37.98, "longitude": 23.73,
         "timezone": "Europe/Athens"})
-    monkeypatch.setattr(open_meteo, "fetch_forecast", lambda dest, days: [
+    monkeypatch.setattr(open_meteo, "fetch_forecast", lambda dest, days, waits=(): [
         {"forecast_date": d, "lead_days": (d - open_meteo.local_today(dest)).days, "precipitation_mm": mm, "rain_chance_pct": 90 if mm else 5,
          "temp_min_c": 8, "temp_max_c": 15, "wind_max_kmh": 10, "us_aqi_max": 40} for d, mm in rain.items()])
     monkeypatch.setattr(wikimedia, "nearby_activities", lambda lat, lon: [

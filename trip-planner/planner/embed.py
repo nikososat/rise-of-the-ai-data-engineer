@@ -14,6 +14,8 @@ from planner.store import EMBEDDING_MODEL
 
 log = logging.getLogger("trip-planner")
 
+# A fixed version of the model files, so a later change to them cannot reach the app.
+REVISION = "1110a243fdf4706b3f48f1d95db1a4f5529b4d41"
 MAX_TOKENS = 256      # the model's own limit
 BATCH = 32
 
@@ -28,7 +30,7 @@ def _model_file(name):
         return os.path.join(folder, os.path.basename(name))
     from huggingface_hub import hf_hub_download
     try:
-        return hf_hub_download(EMBEDDING_MODEL, name)
+        return hf_hub_download(EMBEDDING_MODEL, name, revision=REVISION)
     except Exception as err:      # many network and Hugging Face errors mean the same here
         log.exception("Model download failed")
         raise EmbeddingError("The place search model could not be downloaded from Hugging Face.") from err

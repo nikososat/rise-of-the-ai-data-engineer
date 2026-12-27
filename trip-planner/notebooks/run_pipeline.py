@@ -6,7 +6,11 @@
 
 # COMMAND ----------
 
-# MAGIC %pip install -q psycopg2-binary requests databricks-sdk
+# MAGIC %pip install -q pg8000==1.31.8
+
+# COMMAND ----------
+
+dbutils.library.restartPython()   # so that nothing from an earlier run stays loaded
 
 # COMMAND ----------
 
@@ -26,7 +30,7 @@ failed = fetch_history()   # a failed place keeps its earlier data and score
 # COMMAND ----------
 
 CATALOG_SCHEMA = "workspace.trip_planner"
-spark.sql(f"CREATE SCHEMA IF NOT EXISTS {CATALOG_SCHEMA}")
+spark.sql("CREATE SCHEMA IF NOT EXISTS IDENTIFIER(:name)", args={"name": CATALOG_SCHEMA})
 print(run(spark, f"{CATALOG_SCHEMA}."), "score rows written")
 display(spark.table(f"{CATALOG_SCHEMA}.gold_forecast_scores"))
 

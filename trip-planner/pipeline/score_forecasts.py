@@ -3,14 +3,11 @@
 raw_weather (Lakebase) -> bronze -> silver_hourly -> silver_daily -> gold_scores -> Lakebase
 
 Spark does the transformations and Delta tables. The small results go back to Lakebase
-with psycopg2, because Spark JDBC writes do not work reliably there.
+through planner/db.py, because Spark JDBC writes do not work reliably there.
 """
 
 import json
-import os
 
-from psycopg2.extras import execute_values
-from pyspark.sql import SparkSession
 from pyspark.sql import functions as F
 
 from planner import db
@@ -93,16 +90,19 @@ def gold_scores(daily):
         F.min("day").alias("first_date"), F.max("day").alias("last_date"))
 
 
-def _upsert(cur, table, keys, rows):
-    if not rows:
-        return
-    columns = list(rows[0].asDict())
-    updates = ", ".join(f"{c} = EXCLUDED.{c}" for c in columns if c not in keys)
-    if table == "forecast_scores":
-        updates += ", scored_at = now()"
-    execute_values(cur, f"INSERT INTO {table} ({', '.join(columns)}) VALUES %s "
-                        f"ON CONFLICT ({', '.join(keys)}) DO UPDATE SET {updates}",
-                   [tuple(r) for r in rows])
+SAVE_ACTUALS = """
+    INSERT INTO daily_actuals (destination_id, actual_date, precipitation_mm, temp_max_c) VALUES %s
+    ON CONFLICT (destination_id, actual_date) DO UPDATE SET
+        precipitation_mm = EXCLUDED.precipitation_mm, temp_max_c = EXCLUDED.temp_max_c"""
+
+SAVE_SCORES = """
+    INSERT INTO forecast_scores (destination_id, lead_days, days_scored, rain_hits, rain_false_alarms,
+                                 rain_misses, dry_hits, temp_max_mae_c, first_date, last_date) VALUES %s
+    ON CONFLICT (destination_id, lead_days) DO UPDATE SET
+        days_scored = EXCLUDED.days_scored, rain_hits = EXCLUDED.rain_hits,
+        rain_false_alarms = EXCLUDED.rain_false_alarms, rain_misses = EXCLUDED.rain_misses,
+        dry_hits = EXCLUDED.dry_hits, temp_max_mae_c = EXCLUDED.temp_max_mae_c,
+        first_date = EXCLUDED.first_date, last_date = EXCLUDED.last_date, scored_at = now()"""
 
 
 def run(spark, table_prefix, fmt="delta"):
@@ -123,15 +123,11 @@ def run(spark, table_prefix, fmt="delta"):
 
     actuals = daily.where("lead_days = 0").select(
         "destination_id", F.col("day").alias("actual_date"), "precipitation_mm", "temp_max_c").collect()
-    scores = gold.collect()
+    scores = gold.select(
+        "destination_id", "lead_days", "days_scored", "rain_hits", "rain_false_alarms", "rain_misses",
+        "dry_hits", "temp_max_mae_c", "first_date", "last_date").collect()
     with db.transaction() as cur:
-        _upsert(cur, "daily_actuals", ["destination_id", "actual_date"], actuals)
-        _upsert(cur, "forecast_scores", ["destination_id", "lead_days"], scores)
+        cur.insert_rows(SAVE_ACTUALS, [tuple(r) for r in actuals])
+        cur.insert_rows(SAVE_SCORES, [tuple(r) for r in scores])
     return len(scores)
 
-
-if __name__ == "__main__":
-    spark = SparkSession.builder.getOrCreate()
-    prefix = os.environ.get("DELTA_PREFIX", "workspace.trip_planner.")
-    spark.sql(f"CREATE SCHEMA IF NOT EXISTS {prefix.rstrip('.')}")
-    print(f"Wrote {run(spark, prefix)} score rows.")

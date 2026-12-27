@@ -169,3 +169,42 @@ def test_past_forecasts_are_fetched_in_pieces_and_wait_out_bursts(monkeypatch):
     out = open_meteo.fetch_past_forecasts(dest, date(2026, 1, 1), date(2026, 2, 5))
     assert calls == [("2026-01-01", "2026-01-30")] * 2 + [("2026-01-31", "2026-02-05")]
     assert waits == [5] and out["hourly"]["time"] == ["2026-01-01", "2026-01-31"]
+
+
+def test_rate_limit_with_a_long_retry_after_does_not_hang(monkeypatch):
+    """Runs the real HTTP client against a local server that says 'come back in 6 hours'."""
+    import json
+    import threading
+    import time
+    from http.server import BaseHTTPRequestHandler, HTTPServer
+    answers = [429, 200]
+
+    class Handler(BaseHTTPRequestHandler):
+        def do_GET(self):
+            status = answers.pop(0)
+            body = json.dumps({"reason": "Daily API request limit exceeded.", "error": True} if status == 429
+                              else {"results": []}).encode()
+            self.send_response(status)
+            self.send_header("Retry-After", "21600")
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+
+        def log_message(self, *args):
+            pass
+
+    server = HTTPServer(("127.0.0.1", 0), Handler)
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    url = f"http://127.0.0.1:{server.server_port}/"
+    session = open_meteo._session()
+    session.mount("http://", session.get_adapter("https://"))
+    monkeypatch.setattr(open_meteo, "_http", session)
+    started = time.monotonic()
+    try:
+        assert open_meteo._get(url, {}, waits=(0,)) == {"results": []}
+        answers.append(429)
+        with pytest.raises(open_meteo.WeatherError, match="Daily"):
+            open_meteo._get(url, {})
+    finally:
+        server.shutdown()
+    assert time.monotonic() - started < 5

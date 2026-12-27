@@ -55,8 +55,8 @@ def ensure_places(dest):
         store.embed_new_activities(cur, embed.encode)
 
 
-def refresh_forecast(dest):
-    days = open_meteo.fetch_forecast(dest, FORECAST_DAYS)
+def refresh_forecast(dest, waits=()):
+    days = open_meteo.fetch_forecast(dest, FORECAST_DAYS, waits)
     with db.transaction() as cur:
         store.save_forecast(cur, dest["id"], days)
 

@@ -51,6 +51,10 @@ Both services limit calls per network address, and cloud addresses are shared.
 
 A failed fetch keeps the earlier data and scores.
 
+## Database driver
+
+The code uses `pg8000`, a pure Python driver. Do not switch to `psycopg2-binary`: it crashes Databricks serverless notebooks with "FATAL FIPS SELFTEST FAILURE".
+
 ## Limitations
 
 - "Actual" weather is the ERA5 dataset, which blends observations with a model. It is not a local rain gauge, and it arrives about five days late.

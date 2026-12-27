@@ -17,6 +17,7 @@ def fetch_history(days=365):
     for dest in destinations:
         end = open_meteo.local_today(dest) - timedelta(days=open_meteo.TRUTH_DELAY_DAYS)
         start = end - timedelta(days=days - 1)
+        print(f"{dest['name']}: weather history from {start} to {end}. This can take a few minutes.")
         try:
             forecasts = open_meteo.fetch_past_forecasts(dest, start, end)
             actuals = open_meteo.fetch_actuals(dest, start, end)

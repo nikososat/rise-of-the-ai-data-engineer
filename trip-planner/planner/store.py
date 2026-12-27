@@ -1,6 +1,6 @@
 """Reads and writes for destinations, activities, forecasts and embeddings."""
 
-from psycopg2.extras import Json, execute_values
+import json
 
 EMBEDDING_MODEL = "sentence-transformers/all-MiniLM-L6-v2"
 CHUNK_SIZE, CHUNK_OVERLAP = 800, 100
@@ -17,7 +17,7 @@ def save_destination(cur, dest):
 
 def save_activities(cur, destination_id, activities):
     if activities:
-        execute_values(cur, """
+        cur.insert_rows("""
             INSERT INTO activities (destination_id, source_id, name, description, setting, source_url)
             VALUES %s ON CONFLICT (destination_id, source_id) DO UPDATE SET
                 name = EXCLUDED.name, description = EXCLUDED.description,
@@ -28,8 +28,10 @@ def save_activities(cur, destination_id, activities):
 
 def save_forecast(cur, destination_id, days):
     """Append a fresh set of snapshots. Old ones stay, so changes can be shown."""
-    execute_values(cur, f"INSERT INTO weather_snapshots (destination_id, {', '.join(SNAPSHOT_COLUMNS)}) VALUES %s",
-                   [(destination_id, *(d.get(c) for c in SNAPSHOT_COLUMNS)) for d in days])
+    cur.insert_rows("""
+        INSERT INTO weather_snapshots (destination_id, forecast_date, lead_days, precipitation_mm,
+            rain_chance_pct, temp_min_c, temp_max_c, wind_max_kmh, us_aqi_max) VALUES %s""",
+        [(destination_id, *(d.get(c) for c in SNAPSHOT_COLUMNS)) for d in days])
 
 
 def latest_forecast(cur, destination_id, start, end):
@@ -44,7 +46,7 @@ def save_raw_weather(cur, destination_id, kind, payload):
     """Keep only the newest response of each kind. The Delta tables hold the results."""
     cur.execute("DELETE FROM raw_weather WHERE destination_id = %s AND kind = %s", (destination_id, kind))
     cur.execute("INSERT INTO raw_weather (destination_id, kind, payload) VALUES (%s, %s, %s)",
-                (destination_id, kind, Json(payload)))
+                (destination_id, kind, json.dumps(payload)))
 
 
 def chunk(text):
@@ -64,7 +66,7 @@ def embed_new_activities(cur, encode):
               for i, text in enumerate(chunk(f"{row['name']}. {row['description']}"))]
     if chunks:
         vectors = encode([c[2] for c in chunks])
-        execute_values(cur, """INSERT INTO activity_embeddings
+        cur.insert_rows("""INSERT INTO activity_embeddings
             (activity_id, chunk_index, chunk_text, embedding, model_name) VALUES %s""",
             [(*c, _vector(v), EMBEDDING_MODEL) for c, v in zip(chunks, vectors)],
             template="(%s, %s, %s, %s::vector, %s)")

@@ -12,7 +12,7 @@ def watch_trips():
     count, failed = 0, []
     for dest in destinations:
         try:
-            trips.refresh_forecast(dest)
+            trips.refresh_forecast(dest, open_meteo.BUSY_WAITS)
         except open_meteo.WeatherError as err:
             print(f"{dest['name']}: {err}")
             failed.append(dest["name"])

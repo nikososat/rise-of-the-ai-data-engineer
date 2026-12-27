@@ -18,7 +18,7 @@ LEADS = (1, 2, 3, 5, 7)   # days ahead that get scored
 TRUTH_MODEL = "era5"      # kept separate from the forecast models being scored
 TRUTH_DELAY_DAYS = 6      # ERA5 is published about 5 days late
 CHUNK_DAYS = 30           # a year of past forecasts in one request times out
-BUSY_WAITS = (5, 20, 60)  # seconds to wait after a short-term rate limit
+BUSY_WAITS = (5, 10, 20, 60)  # seconds to wait after a rate limit, in batch jobs
 
 
 class WeatherError(RuntimeError):
@@ -27,7 +27,10 @@ class WeatherError(RuntimeError):
 
 def _session():
     session = requests.Session()
-    retry = Retry(total=3, backoff_factor=1, status_forcelist=(500, 502, 503, 504))
+    # Without respect_retry_after_header=False, urllib3 obeys a rate limit's Retry-After
+    # by itself and sleeps, which is hours for the daily limit. _get handles rate limits.
+    retry = Retry(total=3, read=1, backoff_factor=1, status_forcelist=(500, 502, 503, 504),
+                  respect_retry_after_header=False)
     session.mount("https://", HTTPAdapter(max_retries=retry))
     return session
 
@@ -39,13 +42,16 @@ def _get(url, params, waits=()):
     """GET as JSON. Batch jobs pass waits to sit out short rate limits; the app does not."""
     for wait in (*waits, None):
         try:
-            response = _http.get(url, params=params, timeout=60)
+            response = _http.get(url, params=params, timeout=60 if waits else 20)
             body = response.json()
         except (requests.RequestException, ValueError) as err:
             raise WeatherError(f"Open-Meteo could not be reached ({type(err).__name__}).") from err
-        daily_limit = "daily" in str(body.get("reason", "")).lower()   # waiting will not help
-        if response.status_code != 429 or daily_limit or wait is None:
+        if response.status_code != 429 or wait is None:
             break
+        # Limits count per network address, and cloud machines often have several. A new
+        # connection may leave from one that still has calls left, even for the daily limit.
+        _http.close()
+        print(f"Open-Meteo is busy ({body.get('reason')}). Trying again in {wait} seconds.")
         time.sleep(wait)
     if response.status_code != 200 or body.get("error"):
         raise WeatherError(f"Open-Meteo refused the request: {body.get('reason', response.status_code)}")
@@ -72,12 +78,12 @@ def local_today(dest):
     return datetime.now(ZoneInfo(dest["timezone"])).date()
 
 
-def fetch_forecast(dest, days=14):
+def fetch_forecast(dest, days=14, waits=()):
     """Return one weather_snapshots-shaped dict per day, with air quality where known."""
     daily = _get(FORECAST, _place(dest) | {
         "forecast_days": days,
         "daily": "precipitation_sum,precipitation_probability_max,temperature_2m_min,"
-                 "temperature_2m_max,wind_speed_10m_max"})["daily"]
+                 "temperature_2m_max,wind_speed_10m_max"}, waits)["daily"]
     try:
         air = _daily_max_aqi(dest)
     except WeatherError:
@@ -110,6 +116,7 @@ def fetch_past_forecasts(dest, start, end):
               for name in ("precipitation", "temperature_2m")]
     hourly = {name: [] for name in ("time", *fields)}
     while start <= end:
+        print(f"Fetching past forecasts from {start}")
         stop = min(start + timedelta(days=CHUNK_DAYS - 1), end)
         part = _get(PREVIOUS_RUNS, _place(dest) | {
             "hourly": ",".join(fields), "start_date": start.isoformat(),
